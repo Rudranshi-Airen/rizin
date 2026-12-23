@@ -458,6 +458,7 @@ void Elf_(rz_bin_elf_free)(RZ_NULLABLE ELFOBJ *bin) {
 
 	if (bin->elfctx) {
 		ht_uu_free(bin->elfctx->parisc_import_stubs);
+		ht_uu_free(bin->elfctx->riscv_pcrel_hi20);
 	}
 	free(bin->elfctx);
 	free(bin);

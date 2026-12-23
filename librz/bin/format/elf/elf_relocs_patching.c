@@ -3499,8 +3499,58 @@ static const ut16 RISCV_CI_TYPE_IMM_MASK = (1 << 12) | (0x1f << 2);
 		return; \
 	}
 
-static void patch_reloc_riscv(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_addr, const int rel_type, bool big_endian, const RelocFormularSymbols *fs, const int bits) {
-	rz_return_if_fail(buf_patched && fs);
+static void riscv_record_pcrel_hi20(ELFOBJ *bin, ut64 hi20_vaddr, ut64 val) {
+	if (!bin->elfctx) {
+		return;
+	}
+	if (!bin->elfctx->riscv_pcrel_hi20) {
+		bin->elfctx->riscv_pcrel_hi20 = ht_uu_new();
+		if (!bin->elfctx->riscv_pcrel_hi20) {
+			return;
+		}
+	}
+	ht_uu_update(bin->elfctx->riscv_pcrel_hi20, hi20_vaddr, val);
+}
+
+static bool riscv_find_pcrel_hi20_delta(ELFOBJ *bin, ut64 hi20_vaddr, const RelocFormularSymbols *fs, ut64 *out_val) {
+	if (bin->elfctx && bin->elfctx->riscv_pcrel_hi20) {
+		bool found = false;
+		ut64 cached = ht_uu_find(bin->elfctx->riscv_pcrel_hi20, hi20_vaddr, &found);
+		if (found) {
+			*out_val = cached;
+			return true;
+		}
+	}
+	RzBinElfReloc *hi_rel;
+	rz_bin_elf_foreach_relocs(bin, hi_rel) {
+		ut64 rel_vaddr = (bin->bits == 32) ? ((ut32)hi_rel->vaddr) : hi_rel->vaddr;
+		if (rel_vaddr != hi20_vaddr) {
+			continue;
+		}
+		if (hi_rel->type == R_RISCV_PCREL_HI20) {
+			RzBinElfSymbol *symbol = hi_rel->sym ? Elf_(rz_bin_elf_get_symbol)(bin, hi_rel->sym) : NULL;
+			if (!symbol) {
+				return false;
+			}
+			ut64 hi_s = (bin->bits == 32) ? ((ut32)symbol->vaddr) : symbol->vaddr;
+			ut64 hi_a = (bin->bits == 32) ? ((ut32)hi_rel->addend) : hi_rel->addend;
+			*out_val = hi_s + hi_a - rel_vaddr;
+			return true;
+		}
+		if (hi_rel->type == R_RISCV_GOT_HI20) {
+			ut64 hi_g = Elf_(rz_bin_get_reloc_sym_offset_in_got)(bin, hi_rel->sym);
+			ut64 hi_a = (bin->bits == 32) ? ((ut32)hi_rel->addend) : hi_rel->addend;
+			*out_val = hi_g + fs->GOT + hi_a - rel_vaddr;
+			return true;
+		}
+	}
+	return false;
+}
+
+static void patch_reloc_riscv(RZ_NONNULL ELFOBJ *bin, const ut64 patch_addr, const int rel_type, bool big_endian, const RelocFormularSymbols *fs) {
+	rz_return_if_fail(bin && bin->buf_patched && fs);
+	RzBuffer *buf_patched = bin->buf_patched;
+	const int bits = bin->bits;
 
 	ut64 val = 0;
 	// narrow address values for 32-bit binaries
@@ -3614,12 +3664,14 @@ static void patch_reloc_riscv(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
 
 	case R_RISCV_GOT_HI20: {
 		val = fs->G + fs->GOT + A - P;
+		riscv_record_pcrel_hi20(bin, P, val);
 		ut32 hi20 = RISCV_HI20(val);
 		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, RISCV_U_TYPE_IMM_MASK, hi20);
 		break;
 	}
 	case R_RISCV_PCREL_HI20: {
 		val = S + A - P;
+		riscv_record_pcrel_hi20(bin, P, val);
 		ut32 hi20 = RISCV_HI20(val);
 		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, RISCV_U_TYPE_IMM_MASK, hi20);
 		break;
@@ -3627,7 +3679,11 @@ static void patch_reloc_riscv(RZ_INOUT RzBuffer *buf_patched, const ut64 patch_a
 
 	case R_RISCV_PCREL_LO12_I:
 	case R_RISCV_PCREL_LO12_S: {
-		val = S + A - P;
+		ut64 hi20_vaddr = (bits == 32) ? ((ut32)(S + A)) : (S + A);
+		if (!riscv_find_pcrel_hi20_delta(bin, hi20_vaddr, fs, &val)) {
+			RZ_LOG_WARN("RISCV Relocations: paired HI20 relocation not found at 0x%" PFMT64x "\n", hi20_vaddr);
+			break;
+		}
 		ut32 lo12 = RISCV_LO12(val);
 		patch_val_over_mask_32(buf_patched, big_endian, patch_addr, (rel_type == R_RISCV_PCREL_LO12_I) ? RISCV_I_TYPE_IMM_MASK : RISCV_S_TYPE_IMM_MASK, lo12);
 		break;
@@ -3970,7 +4026,7 @@ void Elf_(rz_bin_elf_patch_relocation)(RZ_NONNULL ELFOBJ *bin, RZ_NONNULL RzBinE
 		patch_reloc_avr(bin->buf_patched, patch_addr, rel->type, big_endian, &formular_sym);
 		break;
 	case EM_RISCV:
-		patch_reloc_riscv(bin->buf_patched, patch_addr, rel->type, big_endian, &formular_sym, bin->bits);
+		patch_reloc_riscv(bin, patch_addr, rel->type, big_endian, &formular_sym);
 		break;
 
 	case EM_M32: ARCH_MISSING("EM_M32");

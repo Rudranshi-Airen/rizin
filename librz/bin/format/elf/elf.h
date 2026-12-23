@@ -212,6 +212,7 @@ typedef struct Elf_(rz_bin_elf_context_t) {
 	RzBinElfSection *plt_sec; // .plt.sec section
 	RzBinElfSection *parisc_opd; ///< PA-RISC 64-bit procedure descriptors
 	HtUU *parisc_import_stubs; ///< PA-RISC PLT slot to import stub address
+	HtUU *riscv_pcrel_hi20; ///< RISC-V HI20 site vaddr to PC-relative delta
 } RzElfCtx;
 
 struct Elf_(rz_bin_elf_obj_t) {
